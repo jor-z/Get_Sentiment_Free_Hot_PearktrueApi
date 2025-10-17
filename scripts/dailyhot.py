@@ -5,6 +5,7 @@ from datetime import datetime
 import requests
 from email.message import EmailMessage
 import smtplib
+import ssl
 
 API_URL = os.environ.get("DAILYHOT_API_URL", "https://api.pearktrue.cn/api/dailyhot")
 CATEGORIES = [
@@ -86,16 +87,35 @@ def send_email_text(subject: str, body: str):
     msg["To"] = mail_to
     msg.set_content(body, subtype="plain", charset="utf-8")
 
-    if secure == "ssl":
-        with smtplib.SMTP_SSL(host, port) as s:
-            s.login(user, password)
-            s.send_message(msg)
-    else:
-        with smtplib.SMTP(host, port) as s:
-            s.ehlo()
-            s.starttls()
-            s.login(user, password)
-            s.send_message(msg)
+    # 规范加密模式，并处理 GitHub Actions 上被封禁的 25 端口
+    if secure not in ("ssl", "starttls"):
+        secure = "starttls"
+    if port == 25:
+        # GitHub Actions 禁止外发 SMTP 25 端口，强制切换为 587 并启用 STARTTLS
+        port = 587
+        secure = "starttls"
+
+    ctx = ssl.create_default_context()
+
+    def _send(mode: str, p: int):
+        if mode == "ssl":
+            with smtplib.SMTP_SSL(host, p, context=ctx, timeout=20) as s:
+                s.login(user, password)
+                s.send_message(msg)
+        else:
+            with smtplib.SMTP(host, p, timeout=20) as s:
+                s.ehlo()
+                s.starttls(context=ctx)
+                s.login(user, password)
+                s.send_message(msg)
+
+    try:
+        _send(secure, port)
+    except smtplib.SMTPServerDisconnected:
+        # 回退到另一种加密模式与常见端口
+        alt_secure = "ssl" if secure != "ssl" else "starttls"
+        alt_port = 465 if alt_secure == "ssl" else 587
+        _send(alt_secure, alt_port)
 
 
 def main():
